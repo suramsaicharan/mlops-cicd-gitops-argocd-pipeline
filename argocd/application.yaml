@@ -1,0 +1,72 @@
+# ArgoCD Application manifest for GitOps deployment
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: ml-model-server
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/suramsaicharan/mlops-cicd-gitops-argocd-pipeline
+    targetRevision: HEAD
+    path: helm
+    helm:
+      valueFiles:
+        - values.yaml
+        - values-production.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: ml-serving
+  syncPolicy:
+    automated:
+      prune: true       # Remove resources not in Git
+      selfHeal: true    # Auto-fix drift from desired state
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+    retry:
+      limit: 3
+      backoff:
+        duration: 5s
+        maxDuration: 3m
+        factor: 2
+---
+# ArgoCD Rollout for canary deployments
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: ml-model-server
+  namespace: ml-serving
+spec:
+  replicas: 4
+  strategy:
+    canary:
+      steps:
+        - setWeight: 10    # 10% traffic to canary
+        - pause: {duration: 2m}
+        - setWeight: 50    # 50% if metrics healthy
+        - pause: {duration: 2m}
+        - setWeight: 100   # Full rollout
+      analysis:
+        templates:
+          - templateName: latency-check
+        startingStep: 1
+  selector:
+    matchLabels:
+      app: ml-model-server
+  template:
+    metadata:
+      labels:
+        app: ml-model-server
+    spec:
+      containers:
+        - name: model-server
+          image: your-ecr/mlops-model-server:latest
+          ports:
+            - containerPort: 8000
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+              memory: "30Gi"
